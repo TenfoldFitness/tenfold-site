@@ -468,6 +468,7 @@ window.ROT_CUES = {
    PERSONAL OVERRIDE (coach login only; app.js checks the email). Everyone else keeps the shared plan.
    Goal: add a little muscle, keep what is there, and get leaner by 2026-12-30.
    Runs on Phases 3 and 4 from `from` to `until`; before that date, or after it, the shared program applies.
+   From 2026-12-16 a rebalanced version runs for the rest of Phase 4 and all of Phase 5 (window.PERSONAL_BLOCKS, below).
      - 6-day push / pull / legs, each muscle twice a week: a heavy day (A) and a volume day (B).
      - Accessory work runs at the phase's full set count (Phase 3: 4 secondary, 3 isolation; Phase 4: 3 and 3).
        It was trimmed to 3 and 2 until 2026-11-20, then put back to make the sessions harder.
@@ -616,25 +617,82 @@ window.PERSONAL = (function () {
     main: "Effort: end each set with about one clean rep left. Use safeties or a spotter on barbell presses and squats.",
     acc:  "Effort: first sets one rep short of failure. Last set: keep going until you cannot do another rep with good form."
   };
-  days.forEach(function (d) {
-    (d.ex || []).forEach(function (e) {
-      if (e.t === "main" && !e.bw) e.effort = EFFORT.main;
-      else if (e.t === "sec" || e.t === "iso") e.effort = EFFORT.acc;
+  function addEffort(list) {
+    list.forEach(function (d) {
+      (d.ex || []).forEach(function (e) {
+        if (e.t === "main" && !e.bw) e.effort = EFFORT.main;
+        else if (e.t === "sec" || e.t === "iso") e.effort = EFFORT.acc;
+      });
     });
-  });
-  if (missing.length && window.console) console.warn("PERSONAL split: exercises not found in DAYS_V2:", missing.join(", "));
-  return {
-    from: "2026-11-16", until: "2026-12-30", phases: ["ph3", "ph4"],
+    return list;
+  }
+  addEffort(days);
+
+  /* ---- Rebalanced split (Phase 4 from 2026-12-16, and Phase 5) ----
+     The first split gave chest about 18 hard sets a week but side delts and glutes only about 6 each.
+     Same days and main lifts, with these slot changes:
+       Push B: Seated Machine Chest Press -> Cable Y-Raise (side delts).
+       Pull B: Barbell Shrug -> Lean-Away Cable Lateral Raise (side delts; rows and high pulls still train the traps).
+       Legs A: Pallof Press -> Hip Abduction Machine (glutes; core still gets the crunch, leg raise and wood chop).
+       Legs B: Cossack Squat -> 45-Degree Back Extension, glute bias. Split squat cued for the glute (long stride).
+     Phase 4 sets a week, roughly: chest 15, side delts 12, glutes 12, hamstrings 11.
+     Phase 5 uses the same days; its own scheme (3 main, 3 secondary, 2 isolation) and accessory set C do the rest. */
+  var hipAbd = {L: "A", n: "Hip Abduction Machine", t: "iso", r: "15-20",
+    cue: "Lean forward a little from the hips to bias the upper glute. Push the pads out, pause a second at the widest point, and control the return.",
+    sw: ["Cable Hip Abduction", "Banded Seated Abduction", "Lateral Band Walk"]};
+  var backExt = {L: "A", n: "45-Degree Back Extension (glute bias)", t: "sec", r: "10-15",
+    cue: "Pad just below the hip bones, feet turned out, upper back slightly rounded. Hinge down, then squeeze the glutes to come up in line with your legs, not past it. Hold a plate at the chest once 15 is easy.",
+    sw: ["Reverse Hyperextension", "Cable Glute Kickback", "Glute Focused DB Step-Up"]};
+  var yRaise = {L: "A", n: "Cable Y-Raise", t: "sec", r: "12-15",
+    cue: "Cables crossed at the bottom, thumbs up. Raise out and up into a Y, slightly in front of the body, to head height. Light and strict.",
+    sw: ["Cable Lateral Raise", "Dumbbell Lateral Raise", "Machine Lateral Raise"]};
+  var leanAway = {L: "A", n: "Lean-Away Cable Lateral Raise", t: "iso", r: "12-15",
+    cue: "Hold the upright with your free hand and lean away so the cable is already pulling at the bottom. Lead with the elbow to shoulder height and lower slowly. Same reps each side.",
+    sw: ["Cable Lateral Raise", "Dumbbell Lateral Raise"]};
+  function newEx(o) { return clean(JSON.parse(JSON.stringify(o))); }
+  function swapIn(list, oldName, repl) {
+    for (var i = 0; i < list.length; i++) if (list[i] && list[i].n === oldName) { list[i] = repl; return; }
+    missing.push(oldName + " (slot)");
+  }
+  /* mainSets: set count for the slots that carry their own s (Barbell Row, Seated Single-Leg Curl, Bent-Over DB Row). */
+  function rebalanced(mainSets) {
+    var out = JSON.parse(JSON.stringify(days));
+    function exOf(title) { for (var i = 0; i < out.length; i++) if (out[i].title === title) return out[i].ex; return []; }
+    swapIn(exOf("Push B (volume)"), "Seated Machine Chest Press", newEx(yRaise));
+    swapIn(exOf("Pull B (volume)"), "Barbell Shrug", newEx(leanAway));
+    swapIn(exOf("Legs A (quads, heavy)"), "Pallof Press", newEx(hipAbd));
+    swapIn(exOf("Legs B (hamstrings, glutes)"), "Cossack Squat", newEx(backExt));
+    out.forEach(function (d) {
+      (d.ex || []).forEach(function (e) {
+        if (e.n === "Bulgarian Split Squat") e.cue = "Rear foot elevated, long stride, lean the torso slightly forward. Drive through the front heel and squeeze the glute at the top.";
+        if (e.n === "Barbell Row" || e.n === "Seated Single-Leg Curl") e.s = mainSets;
+        if (e.n === "Bent-Over Dumbbell Row") e.s = Math.min(3, mainSets);
+      });
+    });
+    return addEffort(out);
+  }
+
+  var common = {
     targets: {k: 1800, p: 160, c: 165, f: 55},
     cardio: {perSession: "35-40 min", sessions: 6},
     /* PM session reminder: due 4 hours after the morning lift is finished, never later than 7:30 pm. */
     pm: {delayMin: 240, latest: "19:30"},
-    deload: {from: "2026-12-07", to: "2026-12-13"},
     /* Calorie cycling: kcal added to (or taken from) the daily target by workout day, Mon..Sun. Sums to zero,
        so the weekly average stays at targets.k. Heavier leg and back days eat more; volume days and rest day eat less. */
-    cycle: [0, 100, 200, -100, -100, 200, -300],
-    /* Final 10 days (12/21 to 12/30): one set fewer on non-main work, 10 g more protein. */
-    taper: {from: "2026-12-21", protein: 10},
-    days: days
+    cycle: [0, 100, 200, -100, -100, 200, -300]
   };
+  function block(o) { var b = JSON.parse(JSON.stringify(common)); Object.keys(o).forEach(function (k) { b[k] = o[k]; }); return b; }
+  /* Blocks are checked in order; app.js uses the first that matches the phase and date. */
+  var first = block({from: "2026-11-16", until: "2026-12-15", phases: ["ph3", "ph4"],
+    deload: {from: "2026-12-07", to: "2026-12-13"}, days: days});
+  window.PERSONAL_BLOCKS = [
+    first,
+    /* Phase 4 from 2026-12-16 to its end. Taper from 12/21: one set fewer on non-main work, 10 g more protein. */
+    block({from: "2026-12-16", until: "2027-12-31", phases: ["ph4"],
+      taper: {from: "2026-12-21", protein: 10}, days: rebalanced(4)}),
+    /* Phase 5, whenever it starts. No taper or deload; the phase's own scheme lowers the volume. */
+    block({from: "2026-12-16", until: "2027-12-31", phases: ["ph5"], days: rebalanced(3)})
+  ];
+  if (missing.length && window.console) console.warn("PERSONAL split: exercises not found in DAYS_V2:", missing.join(", "));
+  return first;
 })();

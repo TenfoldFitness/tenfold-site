@@ -396,8 +396,11 @@ function daysFor(p,dateKey){
 /* Personal override (programs.js: window.PERSONAL): the coach login only, on the listed phases, between its dates.
    Everyone else, and every other date, gets the shared program. */
 function personal(p,dateKey){
-  var X=window.PERSONAL;
-  return (X&&userEmail===ADMIN_EMAIL&&p&&X.phases.indexOf(p.id)>=0&&dateKey>=X.from&&dateKey<=X.until)?X:null;
+  if(userEmail!==ADMIN_EMAIL||!p) return null;
+  /* PERSONAL_BLOCKS: several date and phase ranges, first match wins. Older programs.js has only PERSONAL. */
+  var L=window.PERSONAL_BLOCKS||(window.PERSONAL?[window.PERSONAL]:[]);
+  for(var i=0;i<L.length;i++){ var X=L[i]; if(X&&X.phases.indexOf(p.id)>=0&&dateKey>=X.from&&dateKey<=X.until) return X; }
+  return null;
 }
 function phaseTargets(p,dateKey){
   var X=personal(p,dateKey||todayKey());
