@@ -154,6 +154,7 @@ function mergeProfile(p,force){
     if(Array.isArray(p.exRejected[n])) d.exRejected[n.slice(0,80)]=p.exRejected[n].filter(function(x){ return typeof x==="string"; }).slice(0,12).map(function(x){ return x.slice(0,80); });
   });
   if(p.mig1900===true) d.mig1900=true;
+  d.xset=(p.xset&&typeof p.xset==="object"&&typeof p.xset.m==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(p.xset.at)&&/^\d{4}-\d{2}-\d{2}$/.test(p.xset.until))?{m:p.xset.m.slice(0,20),at:p.xset.at,until:p.xset.until}:null;
   if(p.plan==="starter"||p.plan==="full") d.plan=p.plan;   /* the program a member chose for themselves */
   /* Exercises the client starred as favourites, and a note left by the last phase change until it is dismissed. */
   d.favs=(Array.isArray(p.favs)?p.favs:[]).filter(function(x){ return typeof x==="string"&&x; }).slice(0,60).map(function(x){ return x.slice(0,80); });
@@ -1248,6 +1249,11 @@ function buildItems(p,d,wd,rdate){
     }
     items.push(it);
   });
+  /* Extra set for one muscle (Training check, Progress tab): the first matching accessory gets one more set, for 7 days. */
+  var XS=S.profile.xset;
+  if(XS&&rdate>=XS.at&&rdate<=XS.until&&!isStarter()){
+    for(var xi=0;xi<items.length;xi++){ var xt=items[xi]; if((xt.t==="sec"||xt.t==="iso")&&!xt.bw&&muscleOf(xt.n)===XS.m){ xt.s+=1; xt.tech=(xt.tech?xt.tech+" ":"")+"Extra set this week: "+XS.m.toLowerCase()+" were behind plan."; break; } }
+  }
   /* Bonus exercises: longer workouts you accepted from the Progress tab, to burn more without cutting food. */
   var nb=S.profile.bonusEx||0;
   if(nb>0&&!isStarter()&&(d.ex||[]).length) bonusPool(d,items).slice(0,nb).forEach(function(n){
@@ -2241,6 +2247,126 @@ function projectionCard(cw,pace){
   if(gBf&&gBf<18&&!cycleInfo(td).none) h+="<p class='cap' style='margin:0 0 8px'>Below about 18% body fat, hormones and bone density can suffer for women. If you go lower, check in with a doctor or sports dietitian.</p>";
   return card("Where you will be","Estimates only. Body-fat readings can be off by several points and real results vary by around a third either way. 150 kcal is about 20 minutes of cardio.",h+"<p class='cap' style='margin:0'>Re-check every two weeks as you log more weigh-ins.</p>");
 }
+/* ---- Training check (added 2026-12-15): logging, protein, lift trend, next weight and sets per muscle.
+   Runs for the full program whether or not there are weigh-ins. Info lines need no action; action items go through planAct.
+   Only fully logged food days count (two or more meals and at least 60% of the calorie target), so half-logged days never drive a change. ---- */
+var MUSCLES=[
+  ["Forearms",/wrist|farmer/],
+  ["Side delts",/lateral raise|y-raise|upright row|high pull/],
+  ["Rear delts",/rear delt|reverse fly|reverse pec|face pull/],
+  ["Hamstrings",/leg curl|romanian|\brdl\b|good morning|glute-ham|glute ham/],
+  ["Glutes",/abduction|back extension|pull-through|pull through|kickback|hip thrust|glute bridge|swing/],
+  ["Calves",/calf/],
+  ["Quads",/squat|leg press|hack|leg extension|lunge|step-up|step up|sissy/],
+  ["Triceps",/tricep|skull|close grip|pushdown|pressdown|overhead.*extension|\bdip/],
+  ["Biceps",/curl/],
+  ["Chest",/bench|chest|incline.*press|decline|fly|pec deck|push-up|pullover/],
+  ["Back",/row|pulldown|pull-up|pull up|chin-up|chin up|shrug|\blat\b/],
+  ["Shoulders",/overhead press|shoulder press|dumbbell press|smith machine press|landmine press|front raise/]
+];
+function muscleOf(n){ var s=String(n||"").toLowerCase(); for(var i=0;i<MUSCLES.length;i++) if(MUSCLES[i][1].test(s)) return MUSCLES[i][0]; return null; }
+function muscleIdx(m){ for(var i=0;i<MUSCLES.length;i++) if(MUSCLES[i][0]===m) return i; return -1; }
+function completeDay(k){
+  var d=S.days[k]; if(!d||!(d.entries||[]).length) return false;
+  var meals={}; d.entries.forEach(function(e){ meals[e.meal||"?"]=1; });
+  return Object.keys(meals).length>=2&&totals(k).k>=0.6*targetsFor(k).k;
+}
+/* Planned and logged sets per muscle for the week starting mon, plus the main lifts planned that week. Core and power openers are left out. */
+function weekPlan(mon){
+  var o={plan:{},done:{},acc:{},mains:{},planDays:0,liftDays:0};
+  for(var i=0;i<7;i++){
+    var k=shiftKey(mon,i), pos=programPos(k), p=PROGRAMS[pos.idx]; if(!p||!p.phase) continue;
+    var pd=daysFor(p,k); if(pd.length<7) continue;
+    var wd=workoutIdx(k), d=pd[Math.min(wd,pd.length-1)], sets=(S.days[k]&&S.days[k].sets)||{}, any=false;
+    if(!d||d.rest||!(d.ex||[]).length||(S.days[k]&&S.days[k].free)) continue;
+    o.planDays++;
+    buildItems(p,d,wd,k).forEach(function(it){
+      if(it.t==="core") return;
+      var m=muscleOf(it.n), n=0; for(var s=0;s<(it.s||0);s++){ var v=sets[it.key+"|"+s]; if(v&&(v.reps!=null||v.done)) n++; }
+      if(n) any=true; if(!m) return;
+      if(!it.extra&&!it.bonus) o.plan[m]=(o.plan[m]||0)+(it.s||0);
+      o.done[m]=(o.done[m]||0)+n;
+      if((it.t==="sec"||it.t==="iso")&&!it.bw) o.acc[m]=1;
+      if(it.t==="main"&&!it.bw) o.mains[slug(it.n)]={n:it.n,r:it.r,m:m};
+    });
+    if(any) o.liftDays++;
+  }
+  return o;
+}
+/* The last sessions of one lift (newest first): heaviest weight and the most reps done at that weight. */
+function liftSessions(sl,limit){
+  var out=[], td=todayKey();
+  Object.keys(S.days).filter(function(k){ return k<=td&&daysBetween(k,td)<=35; }).sort().reverse().forEach(function(k){
+    if(out.length>=limit) return; var sets=(S.days[k]||{}).sets||{}, w=0, reps=0, hit=false;
+    Object.keys(sets).forEach(function(sk){ var v=sets[sk], p=sk.split("|"); if(!v||p.length<3||p[1]!==sl||v.reps==null) return; hit=true; var ww=+v.w||0;
+      if(ww>w){ w=ww; reps=+v.reps; } else if(ww===w&&+v.reps>reps) reps=+v.reps; });
+    if(hit) out.push({k:k,w:w,reps:reps});
+  });
+  return out;
+}
+function trainingCheck(){
+  var o={items:[],info:[]}; if(isStarter()) return o;
+  var P=S.profile, td=todayKey(), mon=mondayOf(td), quiet=daysSince(P.planDismissAt)<7, last7=[];
+  for(var i=1;i<=7;i++) last7.push(shiftKey(td,-i));
+  var full=last7.filter(completeDay), kAvg=0, kT=0;
+  full.forEach(function(k){ kAvg+=totals(k).k; kT+=targetsFor(k).k; }); if(full.length){ kAvg/=full.length; kT/=full.length; }
+
+  /* 1. Logging: say plainly when there is too little to go on. */
+  if(full.length<4) o.info.push("Only "+full.length+" of the last 7 days "+(full.length===1?"was":"were")+" fully logged (two or more meals and most of your calories). The calorie and protein checks use full days only, so they start again at 4.");
+
+  /* 2. Protein comes before any calorie or cardio change. */
+  if(full.length>=3){
+    var pa=0, pt=0; full.forEach(function(k){ pa+=totals(k).p; pt+=targetsFor(k).p; }); pa/=full.length; pt/=full.length;
+    if(pa<0.85*pt) o.info.push({head:"Protein first",msg:"On your fully logged days you averaged "+r0(pa)+" g of protein against a "+r0(pt)+" g target. Protein is what protects the muscle and strength you built while calories are low, so close this gap before changing anything else. About "+r0(pt-pa)+" g more a day is one shake, or a palm-sized portion of meat or fish at two meals."});
+  }
+
+  /* 3. Lift trend: the last three weeks each main lift was logged, ending within the last two weeks. */
+  var W=weekPlan(mon), Wl=weekPlan(shiftKey(mon,-7)), mains={};
+  [Wl,W].forEach(function(x){ Object.keys(x.mains).forEach(function(s){ mains[s]=x.mains[s]; }); });
+  var down=[], up=[];
+  strengthData().forEach(function(x){
+    if(!mains[x.slug]||x.bw) return;
+    var wks=x.wks.filter(function(w){ return w<mon; }); if(wks.length<3) return;
+    var c=x.rows[wks[wks.length-1]], b=x.rows[wks[wks.length-2]], a=x.rows[wks[wks.length-3]];
+    if(daysBetween(wks[wks.length-1],mon)>14||!(a.top.w>0)) return;
+    if(c.top.sc<b.top.sc&&b.top.sc<a.top.sc&&(a.top.sc-c.top.sc)/a.top.sc>=0.03) down.push(mains[x.slug].n);
+    else if(c.top.sc>=a.top.sc*1.02) up.push(mains[x.slug].n);
+  });
+  if(up.length) o.info.push("Up over your last three weeks: "+up.join(", ")+".");
+  if(down.length===1) o.info.push(down[0]+" has slipped two weeks running. One lift can be a bad week; I will act if a second one follows.");
+  if(down.length>=2){
+    var why=down.join(" and ")+" have each slipped two weeks running.";
+    if(full.length>=4&&kAvg<0.9*kT) o.info.push({head:"Eat to your target first",msg:why+" On your fully logged days you ate about "+r0(kAvg)+" kcal against "+r0(kT)+". Hitting the target you already have is the first fix, before anything else changes."});
+    else if(quiet) {}
+    else if((P.cardioBump||0)>0) o.items.push({kind:"cardioReset",v:0,head:"Return cardio to the plan",msg:why+" You are doing "+P.cardioBump+"% more cardio than the phase plan. Going back to the base minutes gives you more to recover with."});
+    else if(daysSince(P.calAdjAt)>=14) o.items.push({kind:"cal",v:CAL_STEP,head:"Raise calories by "+CAL_STEP,msg:why+" That usually means recovery is short. Change "+P.targets.k+" to "+(P.targets.k+CAL_STEP)+" kcal, with the extra coming from carbs around your workouts, and keep protein where it is."});
+    else o.info.push(why+" You changed calories "+daysSince(P.calAdjAt)+" days ago, so I will give that two weeks before suggesting more.");
+  }
+
+  /* 4. Next weight: the heaviest set reached the top of the range at the same weight two sessions running. */
+  var ready=[];
+  Object.keys(W.mains).forEach(function(s){
+    var m=W.mains[s], nums=String(m.r||"").match(/\d+/g); if(!nums) return; var hi=+nums[nums.length-1];
+    var ss=liftSessions(s,2); if(ss.length<2||!(ss[0].w>0)||ss[0].w!==ss[1].w||ss[0].reps<hi||ss[1].reps<hi) return;
+    var step=(m.m==="Quads"||m.m==="Hamstrings"||m.m==="Glutes")&&/barbell|squat|deadlift|press/i.test(m.n)?10:5;
+    ready.push(m.n+" ("+r1(ss[0].w)+" lb × "+ss[0].reps+" twice): try "+r1(ss[0].w+step)+" lb");
+  });
+  if(ready.length) o.info.push({head:"Ready to go up",msg:ready.join(". ")+". If the new weight drops you below the bottom of the range, go back for one more week."});
+
+  /* 5. Sets per muscle last week, against the plan. */
+  var XS=P.xset, xsOn=XS&&XS.until>=td;
+  if(Wl.planDays){
+    if(Wl.liftDays<Wl.planDays-1) o.info.push("Last week you trained "+Wl.liftDays+" of "+Wl.planDays+" planned days, so every muscle came in under plan. Nothing to change; this week's plan already covers it.");
+    else {
+      var worst=null, wr=1;
+      Object.keys(Wl.plan).forEach(function(m){ var pl=Wl.plan[m], dn=Wl.done[m]||0; if(pl<6||!Wl.acc[m]) return; var r=dn/pl; if(r<0.7&&r<wr){ wr=r; worst=m; } });
+      if(worst&&xsOn) o.info.push("The extra "+XS.m.toLowerCase()+" set runs until "+fmtD(XS.until)+". "+worst+" was also under plan last week ("+(Wl.done[worst]||0)+" of "+Wl.plan[worst]+" sets).");
+      else if(worst&&!quiet&&muscleIdx(worst)>=0) o.items.push({kind:"xset",v:muscleIdx(worst),head:"Add a "+worst.toLowerCase()+" set this week",msg:"Last week you did "+(Wl.done[worst]||0)+" of the "+Wl.plan[worst]+" planned "+worst.toLowerCase()+" sets. For the next 7 days the first "+worst.toLowerCase()+" accessory in each workout gets one extra set."});
+    }
+  }
+  if(xsOn&&!o.info.some(function(x){ return typeof x==="string"&&x.indexOf("extra "+XS.m.toLowerCase())>=0; })) o.info.push("Extra "+XS.m.toLowerCase()+" set on until "+fmtD(XS.until)+".");
+  return o;
+}
 function planCard(cw,pace){
   var parts=goalCheck(cw,pace).split("<!--more-->"), h=parts[0], more=(parts[1]||"")+cutPlan(cw,pace)+cardioReport(cw,pace), sg=planSuggestions(cw,pace), bump=S.profile.cardioBump||0, bonus=S.profile.bonusEx||0;
   if(bump>0) more+="<p class='cap' style='margin:0 0 8px'>Cardio is "+bump+"% above the phase plan.</p>";
@@ -2250,7 +2376,13 @@ function planCard(cw,pace){
     h+="<p class='small' style='margin:0 0 4px'><b>Your standing swaps:</b></p>";
     rk.forEach(function(n,i){ h+="<div style='display:flex;align-items:center;gap:8px;margin:0 0 6px'><span class='small' style='flex:1'>"+esc(n)+" → "+esc(rep[n])+"</span><button class='btn ghost sm' data-plan='exundo' data-v='"+i+"'>Undo</button></div>"; });
   }
-  sg.items.forEach(function(it){
+  /* Training check first: it can run without weigh-ins. A calorie or cardio item from it replaces the weight-based ones. */
+  var tc=trainingCheck(), tcFood=tc.items.some(function(it){ return it.kind==="cal"||it.kind==="cardioReset"; });
+  if(tc.info.length||tc.items.length){
+    h+="<p class='eyebrow' style='margin:12px 0 6px'>Training check</p>";
+    tc.info.forEach(function(x){ h+=typeof x==="string"?"<p class='small' style='margin:0 0 8px'>"+esc(x)+"</p>":"<div class='note' style='margin:0 0 10px'><b style='display:block;margin-bottom:3px'>"+esc(x.head)+"</b>"+esc(x.msg)+"</div>"; });
+  }
+  tc.items.concat(sg.items.filter(function(it){ return !(tcFood&&/^(cal|cardio|cardioReset|bonus)$/.test(it.kind)); })).forEach(function(it){
     h+="<div class='note' style='margin-top:10px'><b style='display:block;margin-bottom:3px'>"+esc(it.head)+"</b>"+esc(it.msg)+
        "<div style='display:flex;gap:8px;margin-top:10px'><button class='btn sm' data-plan='"+it.kind+"' data-v='"+it.v+"'>Accept</button><button class='btn ghost sm' data-plan='dismiss' data-v='0'>Not now</button></div></div>";
   });
@@ -2263,6 +2395,7 @@ function planAct(kind,v){
   if(kind==="cal"){ t.k+=v; t.c=Math.max(0,t.c+Math.round(v/4)); P.calAdjAt=td; toast("Calories now "+t.k); }
   else if(kind==="cardio"||kind==="cardioReset"){ var was=P.cardioBump||0; P.cardioBump=v; P.cardioBumpAt=td; toast(v?(v>was?"Cardio up to +":"Cardio down to +")+v+"%":"Cardio back to plan"); }
   else if(kind==="bonus"){ P.bonusEx=v; P.bonusAt=td; toast(v?"Workouts now have "+v+" bonus exercise"+(v===1?"":"s"):"Bonus exercises removed"); }
+  else if(kind==="xset"){ var mm=(MUSCLES[v]||[])[0]; if(mm){ P.xset={m:mm,at:td,until:shiftKey(td,6)}; toast("Extra "+mm.toLowerCase()+" set added until "+fmtD(P.xset.until)); } }
   else if(kind==="exundo"){
     var names=Object.keys(P.exReplace||{}), n=names[v];
     if(n){ delete P.exReplace[n]; P.exReplaceAt=P.exReplaceAt||{}; P.exReplaceAt[n]=td; if(P.exRejected) delete P.exRejected[n]; toast("Back to "+n); }
@@ -2717,4 +2850,6 @@ checkAccess().then(function(u){
   if(u.track==="starter"&&(u.meta||{}).must_change_password===true&&!DEV){ META=u.meta; document.body.style.visibility="visible"; return changePassword(true).then(function(){ start(u); }); }
   start(u);
 }).catch(function(e){ document.body.style.visibility="visible"; showErr(e); });
+/* Local dev mode only (localhost with ?dev=1): a handle for testing. Never set on the live site. */
+if(DEV) window.__pc={S:S,buildItems:buildItems,daysFor:daysFor,programPos:programPos,PROGRAMS:PROGRAMS,workoutIdx:workoutIdx,trainingCheck:trainingCheck,weekPlan:weekPlan,planCard:planCard,planAct:planAct,muscleOf:muscleOf,slug:slug,renderAll:renderAll};
 })();
