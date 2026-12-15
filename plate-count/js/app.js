@@ -402,6 +402,13 @@ function personal(p,dateKey){
   for(var i=0;i<L.length;i++){ var X=L[i]; if(X&&X.phases.indexOf(p.id)>=0&&dateKey>=X.from&&dateKey<=X.until) return X; }
   return null;
 }
+/* Deload: a fixed date range (PX.deload), or a week of the phase (PX.deloadWeek, counted from the program start). */
+function inDeload(PX,p,rdate){
+  if(!PX||!p) return false;
+  if(PX.deload&&rdate>=PX.deload.from&&rdate<=PX.deload.to) return true;
+  if(PX.deloadWeek&&S.profile.programStart){ var pos=programPosRaw(rdate), q=PROGRAMS[pos.idx]; return !!(q&&q.id===p.id&&pos.week===PX.deloadWeek); }
+  return false;
+}
 function phaseTargets(p,dateKey){
   var X=personal(p,dateKey||todayKey());
   return X&&X.targets?X.targets:(p&&p.phase&&p.phase.targets);
@@ -1229,12 +1236,12 @@ function buildItems(p,d,wd,rdate){
       var tier=sch[e.t]||sch.iso, k=(e.t==="main"&&focus==="s"&&tier.s&&!e.hyp)?tier.s:tier.h;
       it.warm=k.w; it.s=k.s; it.r=k.r; it.rest=k.rest; it.tech=k.tech; it.t=e.t;
       if(e.s) it.s=e.s; if(e.r) it.r=e.r; it.bw=!!e.bw; if(e.rest) it.rest=e.rest; if(e.tech!==undefined) it.tech=e.tech;
-      var PX=personal(p,rdate);   /* deload week: one set fewer, same weights */
-      if(PX&&PX.deload&&rdate>=PX.deload.from&&rdate<=PX.deload.to&&it.s>2){ it.s=it.s-1; it.tech=(it.tech?it.tech+" ":"")+"Deload week: one set fewer, same weights."; }
+      var PX=personal(p,rdate), DL=inDeload(PX,p,rdate);   /* deload week: one set fewer, same weights */
+      if(DL&&it.s>2){ it.s=it.s-1; it.tech=(it.tech?it.tech+" ":"")+"Deload week: one set fewer, same weights."; }
       /* Final-days taper: main lifts keep their sets and weights; secondary, isolation and core work drops one set. */
       else if(PX&&PX.taper&&rdate>=PX.taper.from&&e.t!=="main"&&it.s>2){ it.s=it.s-1; it.tech=(it.tech?it.tech+" ":"")+"Taper: one set fewer, heaviest weights stay on the main lifts."; }
       /* Effort target (only exercises that carry e.effort, which only the personal plan sets). Left off in the deload week. */
-      if(e.effort&&!(PX&&PX.deload&&rdate>=PX.deload.from&&rdate<=PX.deload.to)) it.tech=(it.tech?it.tech+" ":"")+e.effort;
+      if(e.effort&&!DL) it.tech=(it.tech?it.tech+" ":"")+e.effort;
     } else {
       var sp; if(p.levels){ var L=p.levels[S.profile.plyoLevel]||p.levels[0]; sp=parseSpec(L.s+"x"+L.r); } else sp=parseSpec(e.s+"x"+e.r);
       it.s=sp.s; it.r=sp.reps.every(function(r){ return r===sp.reps[0]; })?String(sp.reps[0]):sp.reps.join(", ");

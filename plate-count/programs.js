@@ -672,6 +672,21 @@ window.PERSONAL = (function () {
     return addEffort(out);
   }
 
+  /* Phase 5 strength changes. Bench and squat leave the 6-8 option (hyp) for a top set and two back-offs, 2-4 reps.
+     Pull-ups and chin-ups move from slower lowering to added weight. Exercise names stay the same, so history carries on. */
+  function strength(list) {
+    var TOP = "Top set first: work up to one set of 2 to 3 reps with about one clean rep left. Then two back-off sets about 10% lighter for 4 reps. When the top set moves for 3 clean reps, add 5 lb next time.";
+    list.forEach(function (d) {
+      (d.ex || []).forEach(function (e) {
+        if (e.n === "Barbell Bench Press" || e.n === "High Bar Back Squat") {
+          delete e.hyp; e.s = 3; e.r = "2-4"; e.rest = "3-4 min"; e.tech = TOP;
+        }
+        if (e.n === "Pull-up (bodyweight)") e.cue = "Full hang to chin over the bar, controlled lowering. When you get 10 reps on every set, add 2.5 to 5 lb (a dip belt or a dumbbell between the feet), drop back to 6 reps and build up again. Log the added weight; 0 means bodyweight.";
+        if (e.n === "Chin-up (bodyweight)") e.cue = "Underhand, shoulder width. Your second pull-up day, so keep a rep or two in reserve. When you get 10 reps on every set, add 2.5 to 5 lb, drop back to 6 reps and build up again. Log the added weight; 0 means bodyweight.";
+      });
+    });
+    return list;
+  }
   var common = {
     targets: {k: 1800, p: 160, c: 165, f: 55},
     cardio: {perSession: "35-40 min", sessions: 6},
@@ -690,8 +705,10 @@ window.PERSONAL = (function () {
     /* Phase 4 from 2026-12-16 to its end. Taper from 12/21: one set fewer on non-main work, 10 g more protein. */
     block({from: "2026-12-16", until: "2027-12-31", phases: ["ph4"],
       taper: {from: "2026-12-21", protein: 10}, days: rebalanced(4)}),
-    /* Phase 5, whenever it starts. No taper or deload; the phase's own scheme lowers the volume. */
-    block({from: "2026-12-16", until: "2027-12-31", phases: ["ph5"], days: rebalanced(3)})
+    /* Phase 5, whenever it starts. No taper; the phase's own scheme lowers the volume.
+       Strength changes (2026-12-15): top set and back-offs on bench and squat, deload in the phase's last week,
+       and added weight on pull-ups and chin-ups once 10 reps is owned. */
+    block({from: "2026-12-16", until: "2027-12-31", phases: ["ph5"], deloadWeek: 4, days: strength(rebalanced(3))})
   ];
   if (missing.length && window.console) console.warn("PERSONAL split: exercises not found in DAYS_V2:", missing.join(", "));
   return first;
