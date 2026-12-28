@@ -154,6 +154,9 @@ function mergeProfile(p,force){
     if(Array.isArray(p.exRejected[n])) d.exRejected[n.slice(0,80)]=p.exRejected[n].filter(function(x){ return typeof x==="string"; }).slice(0,12).map(function(x){ return x.slice(0,80); });
   });
   if(p.mig1900===true) d.mig1900=true;
+  /* Scale: whether a key is on, and the newest reading already copied in (never goes backwards, so old readings are not re-applied). */
+  if(typeof p.scaleOn==="boolean") d.scaleOn=p.scaleOn;
+  d.scaleAt=Math.max(+d.scaleAt||0,+p.scaleAt||0);
   d.xset=(p.xset&&typeof p.xset==="object"&&typeof p.xset.m==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(p.xset.at)&&/^\d{4}-\d{2}-\d{2}$/.test(p.xset.until))?{m:p.xset.m.slice(0,20),at:p.xset.at,until:p.xset.until}:null;
   if(p.plan==="starter"||p.plan==="full") d.plan=p.plan;   /* the program a member chose for themselves */
   /* Exercises the client starred as favourites, and a note left by the last phase change until it is dismissed. */
@@ -2428,7 +2431,7 @@ function renderTrend(){
   /* period entry, kept near the top so it is quick to reach */
   var logRow="<div class='logper'><div><label class='eyebrow' for='lpS'>Period started</label><input class='field' id='lpS' type='date' max='"+todayKey()+"' value='"+S.date+"'></div><div><label class='eyebrow' for='lpN'>Days</label><input class='field' id='lpN' type='number' min='1' max='10' value='5' inputmode='numeric'></div><button class='btn' id='lpGo'>Add</button></div>"+
      "<button class='toggle' id='periodBtn' aria-pressed='"+!!d.period+"'><span class='dot'></span><span>"+(d.period?"Period logged on this day":"Period on this day")+"</span></button>";
-  h+=card("Log your period","Add the first day of a period and how many days it lasted. Your cycle details are further down.",logRow);
+  h+=card("Log your period","Add the first day of a period and how many days it lasted. Your cycle details are further down.",logRow)+scaleCard();
 
   h+=planCard(cwv,pace)+projectionCard(cwv,pace)+last7Card()+strengthCard();
 
@@ -2497,6 +2500,7 @@ function renderTrend(){
   var sc=$("strCard"); if(sc) sc.addEventListener("toggle",function(){ STR_OPEN=sc.open; });
   var rct=$("recalcT"); if(rct) rct.onclick=function(){ openOnboarding(false); };
   var gb=$("goalBtn"); if(gb) gb.onclick=openGoals;
+  scaleWire();
   $("panel-trend").querySelectorAll("[data-plan]").forEach(function(b){ b.onclick=function(){ planAct(b.dataset.plan,+b.dataset.v); }; });
   $("periodBtn").onclick=function(){
     var dd=cur(), d0=S.date; dd.period=!dd.period; persistDay(d0); renderTrend();
@@ -2512,6 +2516,112 @@ function renderTrend(){
   $("panel-trend").querySelectorAll("[data-rm]").forEach(function(b){ b.onclick=function(){ clearPeriod(b.dataset.rm); renderTrend(); toast("Period removed"); }; });
   $("signOut").onclick=function(){ if(DEV) return; supabaseClient.auth.signOut().then(function(){ location.reload(); }); };
   var dot=$("syncdot"); $("syncNote").textContent=dot.title||"";
+}
+/* ================= body-fat scale (coach login only for now) =================
+   Renpho -> Apple Health -> an iPhone Shortcut -> plate_scale_log() in Supabase (scale-setup.sql, SCALE_SETUP.md).
+   The app only reads plate_scale. Each new or changed reading is copied once into that day's weigh-in and the
+   profile's body fat, so a number you type over it afterwards stays. S.profile.scaleAt remembers how far we got. */
+function canUseScale(){ return DEV||userEmail===ADMIN_EMAIL; }
+function scaleRows(){ return S.scale||[]; }   /* newest day first */
+/* Body fat is the average of the readings in the 7 days up to the newest one: single readings swing with water. */
+function scaleBf(rows){
+  var b=rows.filter(function(r){ return r.bf!=null; }); if(!b.length) return null;
+  var from=shiftKey(b[0].day,-6); return r1(mean(b.filter(function(r){ return r.day>=from; }).map(function(r){ return r.bf; })));
+}
+function scaleApply(data){
+  var td=todayKey(), P=S.profile, seen=P.scaleAt||0, top=seen, newBf=false, todayW=null;
+  var rows=(data||[]).filter(function(r){ return r&&/^\d{4}-\d{2}-\d{2}$/.test(r.day)&&r.day<=td; }).map(function(r){
+    return {day:r.day,w:num(r.weight_lb),bf:num(r.bf),at:Date.parse(r.updated_at)||0};
+  }).sort(function(a,b){ return a.day<b.day?1:-1; });
+  S.scale=rows;
+  /* autoMoving: saving a weigh-in on yesterday must never look like logging a workout there. */
+  var was=autoMoving; autoMoving=true;
+  try{
+    rows.forEach(function(r){
+      if(r.at<=seen) return; if(r.at>top) top=r.at;
+      if(r.w!=null&&day(r.day).weight!==r.w){ day(r.day).weight=r.w; persistDay(r.day); if(r.day===td) todayW=r.w; }
+      if(r.bf!=null) newBf=true;
+    });
+  } finally { autoMoving=was; }
+  if(top>seen){
+    var bf=newBf?scaleBf(rows):null; if(bf!=null&&bf>=3&&bf<=60) P.bf=bf;
+    P.scaleAt=top; P.scaleOn=true; persistProfile();
+  }
+  if(todayW!=null) toast("Today’s weigh-in came in from your scale: "+r1(todayW)+" lb");
+}
+function scalePull(){
+  if(DEV||!uid||!canUseScale()||!S.pulled||S.syncOff||!navigator.onLine) return Promise.resolve();
+  return supabaseClient.from("plate_scale").select("day,weight_lb,bf,updated_at").eq("user_id",uid).order("day",{ascending:false}).limit(60).then(function(r){
+    if(r.error){ console.warn("scale",r.error); return; }
+    scaleApply(r.data); softRender();
+  }).catch(function(e){ console.warn("scale",e); });
+}
+function scaleCard(){
+  if(!canUseScale()) return "";
+  var rows=scaleRows(), on=!!S.profile.scaleOn, h="";
+  if(rows.length){
+    var x=rows[0], bf=scaleBf(rows);
+    h+="<div class='mini3'><div><b>"+(x.w!=null?r1(x.w):"—")+"</b><span>lb, "+esc(fmtD(x.day))+"</span></div><div><b>"+(x.bf!=null?r1(x.bf)+"%":"—")+"</b><span>body fat, "+esc(fmtD(x.day))+"</span></div><div><b>"+(bf!=null?bf+"%":"—")+"</b><span>7-day body fat</span></div></div>"+
+       "<table class='bltab' style='margin-top:12px'><tbody>"+rows.slice(0,7).map(function(r){
+         return "<tr><td>"+esc(fmtD(r.day))+"</td><td style='text-align:right'>"+(r.w!=null?r1(r.w)+" lb":"—")+"</td><td style='text-align:right'>"+(r.bf!=null?r1(r.bf)+"%":"—")+"</td></tr>"; }).join("")+"</tbody></table>"+
+       "<p class='cap' style='margin:10px 0 0'>New readings fill in your weigh-in, and the 7-day body fat updates your goal numbers. Home scales can be off by several points, so watch the trend.</p>";
+  } else h+="<p class='muted small' style='margin:0'>"+(on?"Your key is ready. Your first reading shows here after the iPhone Shortcut runs.":"Step on your Renpho scale and your weight and body fat land here, with nothing to type. It takes about 10 minutes to set up on an iPhone.")+"</p>";
+  h+=on?"<p style='margin:10px 0 0'><button class='linkbtn' id='scaleNew'>Make a new key</button> &nbsp;·&nbsp; <button class='linkbtn' id='scaleOff'>Turn off</button></p>"
+       :"<button class='btn' id='scaleNew' style='margin-top:12px'>Connect my scale</button>";
+  return card("Your scale","Weight and body fat from your Renpho scale, through Apple Health.",h);
+}
+function scaleWire(){
+  var n=$("scaleNew"), o=$("scaleOff");
+  if(n) n.onclick=openScaleKey;
+  if(o) o.onclick=openScaleOff;
+}
+function copyText(v,box){
+  var pick=function(){ box.focus(); box.select(); toast("Press and hold to copy"); };
+  if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(v).then(function(){ toast("Copied"); },pick); else pick();
+}
+function openScaleKey(){
+  var on=!!S.profile.scaleOn;
+  openSheet(on?"Make a new key":"Connect my scale",
+    "<p class='small' style='margin:0 0 10px'>Your iPhone needs a private key to send your readings here. The key can only add a weight and body fat to your account. It can’t read anything.</p>"+
+    (on?"<p class='small' style='margin:0 0 10px'><b>Your current key will stop working.</b> You will need to paste the new one into your Shortcut.</p>":"")+
+    "<p class='muted small' style='margin:0'>The key is shown once, so have the Shortcuts app ready.</p>",
+    "<button class='btn ghost' id='skX' style='flex:0 0 36%'>Cancel</button><button class='btn' id='skGo'>Make my key</button>");
+  $("skX").onclick=closeSheet;
+  $("skGo").onclick=function(){
+    var go=$("skGo");
+    if(!DEV&&!navigator.onLine){ toast("You need to be online to make a key."); return; }
+    go.disabled=true;
+    (DEV?Promise.resolve({data:"dev-sample-key"}):supabaseClient.rpc("plate_scale_new_key")).then(function(r){
+      if(r.error||!r.data) throw (r.error||new Error("No key"));
+      S.profile.scaleOn=true; persistProfile();
+      if($("skGo")===go) showScaleKey(String(r.data)); else toast("A new key was made but not shown. Make another one.");
+    }).catch(function(e){ console.warn("scale key",e); go.disabled=false; toast("Couldn’t make a key. Try again in a moment."); });
+  };
+}
+/* The key is only ever on this sheet: it is never saved on the device or in the profile. */
+function showScaleKey(key){
+  var F=[["skU","URL",SUPABASE_URL+"/rest/v1/rpc/plate_scale_log"],["skA","apikey (header)",SUPABASE_PUBLISHABLE_KEY],["skK","k (your scale key, private)",key]];
+  openSheet("Your scale key",
+    "<p class='small' style='margin:0 0 12px'>Copy these three into the <b>Get Contents of URL</b> action of your Shortcut. Keep this sheet open until you have pasted them all.</p>"+
+    F.map(function(f){ return "<div style='margin:0 0 12px'><label class='eyebrow' for='"+f[0]+"' style='display:block;margin:0 0 6px'>"+f[1]+"</label><div class='wtform' style='margin-top:0'><input class='field' id='"+f[0]+"' readonly value='"+esc(f[2])+"'><button class='btn ghost' type='button' data-copy='"+f[0]+"' aria-label='Copy "+esc(f[1])+"'>Copy</button></div></div>"; }).join("")+
+    "<p class='muted small' style='margin:0'>Don’t share this key or the finished Shortcut. If you lose the key, make a new one and the old one stops working.</p>",
+    "<button class='btn' id='skDone'>I have pasted all three</button>");
+  $("shBody").querySelectorAll("[data-copy]").forEach(function(b){ b.onclick=function(){ var i=$(b.dataset.copy); copyText(i.value,i); }; });
+  $("skDone").onclick=closeSheet;
+}
+function openScaleOff(){
+  openSheet("Turn off your scale?","<p class='small' style='margin:0'>Your key stops working, so no new readings come in. Weigh-ins you already have stay.</p>",
+    "<button class='btn ghost' id='soX' style='flex:0 0 36%'>Cancel</button><button class='btn' id='soGo'>Turn off</button>");
+  $("soX").onclick=closeSheet;
+  $("soGo").onclick=function(){
+    var go=$("soGo");
+    if(!DEV&&!navigator.onLine){ toast("You need to be online to turn this off."); return; }
+    go.disabled=true;
+    (DEV?Promise.resolve({}):supabaseClient.rpc("plate_scale_off")).then(function(r){
+      if(r.error) throw r.error;
+      S.profile.scaleOn=false; persistProfile(); closeSheet(); toast("Your scale is turned off");
+    }).catch(function(e){ console.warn("scale off",e); go.disabled=false; toast("Couldn’t turn it off. Try again in a moment."); });
+  };
 }
 /* ================= ask your coach (starter accounts) ================= */
 /* Questions and replies live in plate_messages. The coach reads and answers them on the admin dashboard. */
@@ -2830,11 +2940,18 @@ function start(u){
       var wantTrack=isStarter()?"starter":(S.profile.plan==="full"?"full":(S.profile.track||""));
       if(S.profile.name!==firstName()||S.profile.email!==userEmail||(S.profile.track||"")!==wantTrack){ S.profile.name=firstName(); S.profile.email=userEmail; if(wantTrack) S.profile.track=wantTrack; persistProfile(); }
     }
-    maybeAdvance(); maybeOnboard(); pmInit();
+    maybeAdvance(); maybeOnboard(); pmInit(); scalePull();
     return loadMsgs().then(function(){ if(S.coachReply) softRender(); });
   });
   if("serviceWorker" in navigator&&!DEV) navigator.serviceWorker.register("sw.js").catch(function(){});
 }
+/* Coming back to the app (for example after weighing in) picks up new scale readings. The normal sync runs first, so a
+   reading is added on top of the newest copy of your data. */
+var scaleChecked=0;
+document.addEventListener("visibilitychange",function(){
+  if(document.hidden||DEV||!uid||!canUseScale()||!S.profile.scaleOn||!S.pulled||!navigator.onLine||Date.now()-scaleChecked<15000) return;
+  scaleChecked=Date.now(); pull().then(scalePull);
+});
 /* An installed app that is reopened the next morning should land on today, not on the day it was left on. */
 var hiddenOn=null;
 document.addEventListener("visibilitychange",function(){
@@ -2851,5 +2968,5 @@ checkAccess().then(function(u){
   start(u);
 }).catch(function(e){ document.body.style.visibility="visible"; showErr(e); });
 /* Local dev mode only (localhost with ?dev=1): a handle for testing. Never set on the live site. */
-if(DEV) window.__pc={S:S,buildItems:buildItems,daysFor:daysFor,programPos:programPos,PROGRAMS:PROGRAMS,workoutIdx:workoutIdx,trainingCheck:trainingCheck,weekPlan:weekPlan,planCard:planCard,planAct:planAct,muscleOf:muscleOf,slug:slug,renderAll:renderAll};
+if(DEV) window.__pc={S:S,buildItems:buildItems,daysFor:daysFor,programPos:programPos,PROGRAMS:PROGRAMS,workoutIdx:workoutIdx,trainingCheck:trainingCheck,weekPlan:weekPlan,planCard:planCard,planAct:planAct,muscleOf:muscleOf,slug:slug,renderAll:renderAll,scaleApply:scaleApply};
 })();
